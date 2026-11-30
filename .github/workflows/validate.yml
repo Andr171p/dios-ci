@@ -1,0 +1,46 @@
+name: Validate DIOS CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  workflow-lint:
+    name: Workflow lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run actionlint with ShellCheck
+        shell: bash
+        run: |
+          export GOBIN="$RUNNER_TEMP/actionlint-bin"
+          shellcheck_bin=$(command -v shellcheck)
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          "$GOBIN/actionlint" -shellcheck "$shellcheck_bin" \
+            .github/workflows/*.yml templates/python-service/ci.yml
+          "$shellcheck_bin" -s bash tests/fixtures/python-service/ci/*.sh
+
+  python-fixture:
+    name: Python fixture
+    uses: ./.github/workflows/python-ci.yml
+    with:
+      component: fixture
+      working-directory: tests/fixtures/python-service
+      test-suites: '["unit", "integration", "e2e/smoke"]'
+      check-dependencies: >-
+        {"unit":{"groups":"test"},"integration":{"groups":"test","extras":"smoke"},
+        "e2e/smoke":{"groups":"test"}}
+      test-hooks-directory: ci
+      dependency-audit: true
+      workflow-audit: true
+      coverage-minimum: 100

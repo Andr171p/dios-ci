@@ -1,0 +1,27 @@
+# Контракт Python CI
+
+`.github/workflows/python-ci.yml` вызывается на уровне job через `workflow_call`. Он использует checkout репозитория-потребителя, `ubuntu-24.04`, Python заданной версии и закреплённую версию `uv`. Достаточно `contents: read`.
+
+| Вход | Тип | По умолчанию | Назначение |
+| --- | --- | --- | --- |
+| `working-directory` | string | `.` | Каталог проекта относительно корня репозитория с `pyproject.toml` и `uv.lock`. Допустимы буквы ASCII, цифры, `_`, `-`, `.` и разделитель `/`. |
+| `python-version` | string | `3.14` | Версия Python для установки зависимостей и всех проверок. |
+| `dependency-groups` | string | `dev` | Группы из `[dependency-groups]` через пробел. Пустая строка устанавливает только основные зависимости и явно выбранные extras. |
+| `extras` | string | пустая строка | Extras из `[project.optional-dependencies]` через пробел. |
+| `check-dependencies` | string | `{}` | JSON-объект с переопределениями `groups` и `extras` для `quality` или выбранного набора тестов. Пропущенное поле наследует общее значение. |
+| `test-suites` | string | `["unit", "integration"]` | JSON-массив без повторов. Поддерживаются `unit`, `integration`, `e2e` и именованные подкаталоги вроде `integration/realtime` и `e2e/smoke`. Каждый набор запускается из `tests/<suite>`. |
+| `test-hooks-directory` | string | пустая строка | Каталог Bash-скриптов относительно `working-directory`. |
+| `dependency-audit` | boolean | `false` | Проверка групп и extras из актуального `uv.lock` по базе OSV. |
+| `workflow-audit` | boolean | `false` | Проверка `.github` вызывающего репозитория через zizmor в offline-режиме. Блокирует замечания уровня medium и выше. |
+| `coverage-minimum` | number | `0` | Минимальное покрытие unit-тестов от 0 до 100. Положительный порог требует `unit`. |
+| `component` | string | `python` | Имя компонента для отображения и артефактов. Используйте отдельное имя для каждого вызова в одном workflow. |
+
+Workflow устанавливает выбранные группы и extras через `uv sync --locked --no-default-groups`. Они должны предоставлять Ruff, Mypy, pytest и, для `unit`, pytest-cov. Mypy берёт цели из конфигурации проекта, например `[tool.mypy] files = ["src"]`. Coverage берёт область измерения из конфигурации pytest-cov/coverage проекта.
+
+Quality, наборы тестов и включённый аудит выполняются параллельно. `CI Gate` требует успеха всех запланированных проверок. Тестовые jobs загружают доступные JUnit XML, unit coverage XML и файлы `ci-reports/*.log` даже при падении тестов. Срок хранения — 14 дней. Формат имени артефакта — `<component>-<suite-label>-attempt-<run_attempt>`, где `/` в имени набора заменяется на `-`.
+
+### Инфраструктура тестов
+
+Скрипты `<suite-label>-setup.sh` и `<suite-label>-teardown.sh` выполняются из каталога проекта в той же job, что и pytest. Setup выполняется после `uv sync`. Teardown запускается после начатого setup, в том числе при ошибке setup или тестов. Оба файла опциональны для каждого набора. Скрипт может запустить Docker Compose с ожиданием готовности, выполнить `uv run --no-sync alembic upgrade head` и сохранить переменные для следующего шага через `$GITHUB_ENV`. Teardown может записать диагностику в `ci-reports/*.log` и удалить ресурсы. Эти скрипты выполняются и на PR с исходным кодом PR. Для них используйте тестовые данные и локальное окружение runner.
+
+При выборе `integration/realtime` pytest собирает тесты из `tests/integration/realtime`. Родительский набор `integration` включает этот подкаталог при обычной рекурсивной сборке pytest. При раздельных профилях выбирайте непересекающиеся подкаталоги.

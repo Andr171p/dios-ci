@@ -1,0 +1,26 @@
+[project]
+name = "dios-ci-python-fixture"
+version = "0.1.0"
+requires-python = ">=3.14"
+
+[project.optional-dependencies]
+smoke = ["idna>=3,<4"]
+
+[dependency-groups]
+dev = ["mypy>=1.19,<2", "ruff>=0.15,<1"]
+test = ["pytest>=9,<10", "pytest-cov>=7,<8"]
+
+[tool.uv]
+package = false
+
+[tool.mypy]
+files = ["fixture_service.py", "tests/unit", "tests/e2e"]
+strict = true
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+addopts = "--strict-config --strict-markers"
+
+[tool.coverage.run]
+branch = true
+source = ["fixture_service"]

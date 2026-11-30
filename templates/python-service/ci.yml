@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  python:
+    name: Python
+    # Replace the zero SHA with a tested dios-ci commit before enabling this template.
+    uses: Andr171p/dios-ci/.github/workflows/python-ci.yml@0000000000000000000000000000000000000000
+    with:
+      component: python
+      dependency-audit: true
+      workflow-audit: true
+      # Enable these when the service provides the suites and lifecycle scripts.
+      # test-suites: '["unit", "integration", "e2e/smoke"]'
+      # test-hooks-directory: ci
+      # check-dependencies: '{"integration":{"groups":"dev test"},"e2e/smoke":{"groups":"test"}}'
+
+  gate:
+    name: Service CI Gate
+    # Add any required service-specific jobs here, such as Docker build or migration checks.
+    needs: [python]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require all CI jobs
+        shell: bash
+        env:
+          JOB_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          if ! jq -e 'all(.[]; .result == "success")' <<< "$JOB_RESULTS" >/dev/null; then
+            jq 'map_values(.result)' <<< "$JOB_RESULTS"
+            exit 1
+          fi

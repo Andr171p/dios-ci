@@ -1,0 +1,262 @@
+name: Python CI
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        type: string
+        default: '.'
+      python-version:
+        type: string
+        default: '3.14'
+      dependency-groups:
+        type: string
+        default: dev
+      extras:
+        type: string
+        default: ''
+      check-dependencies:
+        type: string
+        default: '{}'
+      test-suites:
+        type: string
+        default: '["unit", "integration"]'
+      test-hooks-directory:
+        type: string
+        default: ''
+      dependency-audit:
+        type: boolean
+        default: false
+      workflow-audit:
+        type: boolean
+        default: false
+      coverage-minimum:
+        type: number
+        default: 0
+      component:
+        type: string
+        default: python
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    name: Validate inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      checks: ${{ steps.matrix.outputs.checks }}
+    steps:
+      - name: Prepare check matrix
+        id: matrix
+        env:
+          TEST_SUITES: ${{ inputs.test-suites }}
+          PROJECT_DIR: ${{ inputs.working-directory }}
+          HOOKS_DIR: ${{ inputs.test-hooks-directory }}
+          COMPONENT: ${{ inputs.component }}
+          COVERAGE_MINIMUM: ${{ inputs.coverage-minimum }}
+          GROUPS_DEFAULT: ${{ inputs.dependency-groups }}
+          EXTRAS_DEFAULT: ${{ inputs.extras }}
+          CHECK_DEPENDENCIES: ${{ inputs.check-dependencies }}
+        run: |
+          if [[ $PROJECT_DIR != . ]] && { [[ ! $PROJECT_DIR =~ ^[a-zA-Z0-9_.-]+(/[a-zA-Z0-9_.-]+)*$ ]] ||
+              [[ /$PROJECT_DIR/ == */../* || /$PROJECT_DIR/ == */./* ]]; }; then
+            echo 'working-directory must be a repository-relative path or .'
+            exit 1
+          fi
+          if [[ -n $HOOKS_DIR ]] && { [[ ! $HOOKS_DIR =~ ^[a-zA-Z0-9_.-]+(/[a-zA-Z0-9_.-]+)*$ ]] ||
+              [[ /$HOOKS_DIR/ == */../* || /$HOOKS_DIR/ == */./* ]]; }; then
+            echo 'test-hooks-directory must be relative to the project directory'
+            exit 1
+          fi
+          if [[ ! $COMPONENT =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]]; then
+            echo 'component must be an artifact-safe name'
+            exit 1
+          fi
+          checks=$(jq -cne --arg suites "$TEST_SUITES" --argjson minimum "$COVERAGE_MINIMUM" \
+            --arg groups "$GROUPS_DEFAULT" --arg extras "$EXTRAS_DEFAULT" --arg overrides "$CHECK_DEPENDENCIES" '
+            ($suites | fromjson) as $selected
+            | ($overrides | fromjson) as $profiles
+            | if ($selected | type) != "array" then error("test-suites must be a JSON array")
+              elif ($selected | length) == 0 or ($selected | unique | length) != ($selected | length)
+                or any($selected[]; if type == "string" then
+                  (test("\\A(unit|integration|e2e)(/[a-z0-9]+(-[a-z0-9]+)*)?\\z") | not) or startswith("unit/")
+                  else true end)
+              then error("select distinct suites: unit, integration, e2e, or a named integration/e2e subdirectory")
+              elif $minimum < 0 or $minimum > 100 or ($minimum > 0 and ($selected | index("unit")) == null)
+              then error("coverage-minimum must be between 0 and 100 and requires unit tests when positive")
+              else ["quality"] + $selected end
+            | . as $checks
+            | if ($profiles | type) != "object" then error("check-dependencies must be a JSON object")
+              elif any($profiles | to_entries[]; . as $entry
+                | ($checks | index($entry.key)) == null or ($entry.value | type) != "object")
+              then error("check-dependencies must target a selected check with an object")
+              else . end
+            | if any($profiles[] | to_entries[]; (.key != "groups" and .key != "extras") or (.value | type) != "string")
+              then error("each check dependency override accepts only groups and extras strings")
+              else map(. as $check | {
+                check: $check,
+                label: ($check | gsub("/"; "-")),
+                groups: ($profiles[$check].groups // $groups),
+                extras: ($profiles[$check].extras // $extras)
+              }) end
+          ')
+          printf 'checks=%s\n' "$checks" >> "$GITHUB_OUTPUT"
+
+  checks:
+    name: Python (${{ inputs.component }} / ${{ matrix.check }})
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.checks) }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: '0.11.1'
+          python-version: ${{ inputs.python-version }}
+          working-directory: ${{ inputs.working-directory }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Install locked dependencies
+        env:
+          DEPENDENCY_GROUPS: ${{ matrix.groups }}
+          EXTRAS: ${{ matrix.extras }}
+        run: |
+          read -r -a groups <<< "$DEPENDENCY_GROUPS"
+          read -r -a extras <<< "$EXTRAS"
+          args=(--locked --no-default-groups)
+          for group in "${groups[@]}"; do
+            args+=("--group=$group")
+          done
+          for extra in "${extras[@]}"; do
+            args+=("--extra=$extra")
+          done
+          uv sync "${args[@]}"
+
+      - name: Ruff lint
+        if: matrix.check == 'quality'
+        run: uv run --no-sync ruff check .
+
+      - name: Ruff format
+        if: matrix.check == 'quality'
+        run: uv run --no-sync ruff format --check .
+
+      - name: Mypy
+        if: matrix.check == 'quality'
+        run: uv run --no-sync mypy
+
+      - name: Set up test infrastructure
+        id: test-setup
+        if: matrix.check != 'quality' && inputs.test-hooks-directory != ''
+        env:
+          HOOKS_DIR: ${{ inputs.test-hooks-directory }}
+          TEST_LABEL: ${{ matrix.label }}
+        run: |
+          if [[ ! -d $HOOKS_DIR ]]; then
+            printf 'Test hook directory does not exist: %s\n' "$HOOKS_DIR"
+            exit 1
+          fi
+          script="./$HOOKS_DIR/$TEST_LABEL-setup.sh"
+          if [[ -f $script ]]; then
+            bash "$script"
+          fi
+
+      - name: Run tests
+        if: matrix.check != 'quality'
+        env:
+          TEST_SUITE: ${{ matrix.check }}
+          TEST_LABEL: ${{ matrix.label }}
+          COVERAGE_MINIMUM: ${{ inputs.coverage-minimum }}
+        run: |
+          mkdir -p ci-reports
+          args=("tests/$TEST_SUITE" "--junitxml=ci-reports/$TEST_LABEL.xml")
+          if [[ $TEST_SUITE == unit ]]; then
+            args+=(--cov --cov-report=term-missing --cov-report=xml:ci-reports/coverage.xml)
+            args+=("--cov-fail-under=$COVERAGE_MINIMUM")
+          fi
+          uv run --no-sync pytest "${args[@]}"
+
+      - name: Tear down test infrastructure
+        if: ${{ always() && steps.test-setup.outcome != 'skipped' && steps.test-setup.outcome != '' }}
+        env:
+          HOOKS_DIR: ${{ inputs.test-hooks-directory }}
+          TEST_LABEL: ${{ matrix.label }}
+        run: |
+          script="./$HOOKS_DIR/$TEST_LABEL-teardown.sh"
+          if [[ -f $script ]]; then
+            bash "$script"
+          fi
+
+      - name: Upload test reports
+        if: ${{ !cancelled() && matrix.check != 'quality' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ inputs.component }}-${{ matrix.label }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ inputs.working-directory }}/ci-reports/*.xml
+            ${{ inputs.working-directory }}/ci-reports/*.log
+          retention-days: 14
+          if-no-files-found: warn
+
+  audit:
+    name: Security audit (${{ inputs.component }})
+    needs: plan
+    if: inputs.dependency-audit || inputs.workflow-audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        id: setup-uv
+        with:
+          version: '0.11.1'
+          python-version: ${{ inputs.python-version }}
+          enable-cache: false
+
+      - name: Audit GitHub Actions
+        if: inputs.workflow-audit
+        run: uvx --from zizmor==1.33.1 zizmor --offline --min-severity medium .github
+
+      - name: Audit locked Python dependencies
+        if: ${{ !cancelled() && steps.setup-uv.outcome == 'success' && inputs.dependency-audit }}
+        working-directory: ${{ inputs.working-directory }}
+        run: uv audit --locked --all-groups --all-extras
+
+  gate:
+    name: CI Gate
+    needs: [plan, checks, audit]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require all Python checks
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          CHECKS_RESULT: ${{ needs.checks.result }}
+          AUDIT_RESULT: ${{ needs.audit.result }}
+          AUDIT_REQUIRED: ${{ inputs.dependency-audit || inputs.workflow-audit }}
+        run: |
+          if [[ $PLAN_RESULT != success || $CHECKS_RESULT != success ||
+                ( $AUDIT_REQUIRED == true && $AUDIT_RESULT != success ) ]]; then
+            printf 'Input validation: %s. Python checks: %s. Security audit: %s.\n' \
+              "$PLAN_RESULT" "$CHECKS_RESULT" "$AUDIT_RESULT"
+            exit 1
+          fi
