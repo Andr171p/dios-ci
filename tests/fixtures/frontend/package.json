@@ -1,0 +1,11 @@
+{
+  "name": "dios-ci-frontend-fixture",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "lint": "node --check app.mjs",
+    "typecheck": "node --check app.test.mjs",
+    "test": "node --test app.test.mjs",
+    "build": "node build.mjs"
+  }
+}

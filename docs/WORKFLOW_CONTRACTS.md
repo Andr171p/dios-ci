@@ -1,4 +1,6 @@
-# Контракт Python CI
+# Контракты workflows
+
+## Python CI
 
 `.github/workflows/python-ci.yml` вызывается на уровне job через `workflow_call`. Он использует checkout репозитория-потребителя, `ubuntu-24.04`, Python заданной версии и закреплённую версию `uv`. Достаточно `contents: read`.
 
@@ -25,3 +27,32 @@ Quality, наборы тестов и включённый аудит выпол
 Скрипты `<suite-label>-setup.sh` и `<suite-label>-teardown.sh` выполняются из каталога проекта в той же job, что и pytest. Setup выполняется после `uv sync`. Teardown запускается после начатого setup, в том числе при ошибке setup или тестов. Оба файла опциональны для каждого набора. Скрипт может запустить Docker Compose с ожиданием готовности, выполнить `uv run --no-sync alembic upgrade head` и сохранить переменные для следующего шага через `$GITHUB_ENV`. Teardown может записать диагностику в `ci-reports/*.log` и удалить ресурсы. Эти скрипты выполняются и на PR с исходным кодом PR. Для них используйте тестовые данные и локальное окружение runner.
 
 При выборе `integration/realtime` pytest собирает тесты из `tests/integration/realtime`. Родительский набор `integration` включает этот подкаталог при обычной рекурсивной сборке pytest. При раздельных профилях выбирайте непересекающиеся подкаталоги.
+
+## Docker CI
+
+`.github/workflows/docker-ci.yml` собирает образ для `linux/amd64` и проверяет его через Trivy. Найденные уязвимости `HIGH` или `CRITICAL` блокируют job. BuildKit добавляет OCI-метки исходного репозитория и commit SHA.
+
+| Вход | По умолчанию | Назначение |
+| --- | --- | --- |
+| `context` | `.` | Каталог контекста относительно корня checkout. |
+| `dockerfile` | `Dockerfile` | Путь к Dockerfile относительно корня checkout. |
+| `target` | пусто | Стадия Dockerfile. Пустое значение использует последнюю стадию. |
+| `component` | `docker` | Имя проверки и артефакта. Для каждого вызова в одном запуске укажите отдельное имя. |
+| `publish` | `false` | Включает публикацию образа на `push` в основную ветку. |
+| `image-name` | название репозитория | Имя пакета внутри GHCR namespace владельца репозитория. |
+
+При публикации отдельная job загружает проверенный образ из текущего запуска. Выходы `digest` и `image` доступны после успешной публикации. `image` содержит `ghcr.io/<owner>/<name>@sha256:…`. Права и пример вызова описаны в [настройке GHCR](REGISTRY.md).
+
+## Frontend CI
+
+`.github/workflows/frontend-ci.yml` запускает установку зависимостей по lock-файлу и скрипты `lint` и `build` из `package.json`. Включённый дополнительный скрипт также должен быть объявлен в `package.json`.
+
+| Вход | По умолчанию | Назначение |
+| --- | --- | --- |
+| `working-directory` | `.` | Каталог с `package.json` и lock-файлом. Для pnpm workspace это корень workspace. |
+| `node-version` | `24` | Версия Node.js для установки и проверок. |
+| `package-manager` | `npm` | `npm` с `package-lock.json` или `pnpm` с `pnpm-lock.yaml`. |
+| `pnpm-version` | пусто | Версия pnpm. При пустом значении `package.json` должен содержать `packageManager`, например `pnpm@10.11.0`. |
+| `run-typecheck` | `false` | Запускает `typecheck`. |
+| `run-tests` | `false` | Запускает `test`. |
+| `component` | `frontend` | Имя компонента для отображения в GitHub Actions. |

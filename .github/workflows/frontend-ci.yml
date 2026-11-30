@@ -1,0 +1,105 @@
+name: Frontend CI
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        type: string
+        default: '.'
+      node-version:
+        type: string
+        default: '24'
+      package-manager:
+        type: string
+        default: npm
+      pnpm-version:
+        type: string
+        default: ''
+      run-typecheck:
+        type: boolean
+        default: false
+      run-tests:
+        type: boolean
+        default: false
+      component:
+        type: string
+        default: frontend
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Frontend (${{ inputs.component }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+    env:
+      CI: 'true'
+      PACKAGE_MANAGER: ${{ inputs.package-manager }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate frontend configuration
+        working-directory: .
+        env:
+          PROJECT_DIR: ${{ inputs.working-directory }}
+          PNPM_VERSION: ${{ inputs.pnpm-version }}
+        run: |
+          if [[ $PROJECT_DIR != . ]] && { [[ ! $PROJECT_DIR =~ ^[a-zA-Z0-9_.-]+(/[a-zA-Z0-9_.-]+)*$ ]] ||
+              [[ /$PROJECT_DIR/ == */../* || /$PROJECT_DIR/ == */./* ]]; }; then
+            echo 'working-directory must be a checkout-relative path'
+            exit 1
+          fi
+          case "$PACKAGE_MANAGER" in
+            npm) lockfile=package-lock.json ;;
+            pnpm) lockfile=pnpm-lock.yaml ;;
+            *) echo 'package-manager must be npm or pnpm'; exit 1 ;;
+          esac
+          if [[ ! -f $PROJECT_DIR/package.json || ! -f $PROJECT_DIR/$lockfile ]]; then
+            printf 'Expected package.json and %s in %s\n' "$lockfile" "$PROJECT_DIR"
+            exit 1
+          fi
+          if [[ $PACKAGE_MANAGER == npm && -n $PNPM_VERSION ]]; then
+            echo 'pnpm-version requires package-manager: pnpm'
+            exit 1
+          fi
+
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: ${{ inputs.node-version }}
+          package-manager-cache: false
+
+      - uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093 # v6.0.8
+        if: inputs.package-manager == 'pnpm'
+        with:
+          version: ${{ inputs.pnpm-version }}
+          package_json_file: ${{ inputs.working-directory }}/package.json
+          cache: false
+
+      - name: Install locked dependencies
+        run: |
+          if [[ $PACKAGE_MANAGER == npm ]]; then
+            npm ci
+          else
+            pnpm install --frozen-lockfile
+          fi
+
+      - name: Lint
+        run: '"$PACKAGE_MANAGER" run lint'
+
+      - name: Typecheck
+        if: inputs.run-typecheck
+        run: '"$PACKAGE_MANAGER" run typecheck'
+
+      - name: Test
+        if: inputs.run-tests
+        run: '"$PACKAGE_MANAGER" run test'
+
+      - name: Build
+        run: '"$PACKAGE_MANAGER" run build'

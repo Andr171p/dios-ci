@@ -27,7 +27,7 @@ jobs:
           shellcheck_bin=$(command -v shellcheck)
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           "$GOBIN/actionlint" -shellcheck "$shellcheck_bin" \
-            .github/workflows/*.yml templates/python-service/ci.yml
+            .github/workflows/*.yml templates/{python-service,frontend,docker}/ci.yml
           "$shellcheck_bin" -s bash tests/fixtures/python-service/ci/*.sh
 
   python-fixture:
@@ -44,3 +44,31 @@ jobs:
       dependency-audit: true
       workflow-audit: true
       coverage-minimum: 100
+
+  frontend-fixture:
+    name: Frontend fixture (${{ matrix.manager }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - manager: npm
+            pnpm-version: ''
+          - manager: pnpm
+            pnpm-version: '10.11.0'
+    uses: ./.github/workflows/frontend-ci.yml
+    with:
+      component: fixture-${{ matrix.manager }}
+      working-directory: tests/fixtures/frontend
+      package-manager: ${{ matrix.manager }}
+      pnpm-version: ${{ matrix.pnpm-version }}
+      run-typecheck: true
+      run-tests: true
+
+  docker-fixture:
+    name: Docker fixture
+    uses: ./.github/workflows/docker-ci.yml
+    with:
+      component: fixture
+      context: tests/fixtures/docker
+      dockerfile: tests/fixtures/docker/Dockerfile
+      target: fixture

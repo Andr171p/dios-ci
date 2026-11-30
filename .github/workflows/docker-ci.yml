@@ -1,0 +1,155 @@
+name: Docker CI
+
+on:
+  workflow_call:
+    inputs:
+      context:
+        type: string
+        default: '.'
+      dockerfile:
+        type: string
+        default: Dockerfile
+      target:
+        type: string
+        default: ''
+      component:
+        type: string
+        default: docker
+      publish:
+        type: boolean
+        default: false
+      image-name:
+        type: string
+        default: ''
+    outputs:
+      digest:
+        description: Digest of the published GHCR manifest
+        value: ${{ jobs.publish.outputs.digest }}
+      image:
+        description: Immutable GHCR reference of the published image
+        value: ${{ jobs.publish.outputs.image }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    name: Build and scan (${{ inputs.component }})
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      artifact-id: ${{ steps.archive.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build Linux image
+        env:
+          BUILD_CONTEXT: ${{ inputs.context }}
+          DOCKERFILE: ${{ inputs.dockerfile }}
+          BUILD_TARGET: ${{ inputs.target }}
+          COMPONENT: ${{ inputs.component }}
+        run: |
+          for path in "$BUILD_CONTEXT" "$DOCKERFILE"; do
+            if [[ $path != . ]] && { [[ ! $path =~ ^[a-zA-Z0-9_.-]+(/[a-zA-Z0-9_.-]+)*$ ]] ||
+                [[ /$path/ == */../* || /$path/ == */./* ]]; }; then
+              echo 'Build context and Dockerfile must be checkout-relative paths'
+              exit 1
+            fi
+          done
+          if [[ ! $COMPONENT =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ || ! -d $BUILD_CONTEXT || ! -f $DOCKERFILE ]]; then
+            echo 'Invalid component, build context, or Dockerfile'
+            exit 1
+          fi
+
+          args=(--load --platform linux/amd64 --file "./$DOCKERFILE" --tag dios-ci:build)
+          args+=(--label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY")
+          args+=(--label "org.opencontainers.image.revision=$GITHUB_SHA")
+          if [[ -n $BUILD_TARGET ]]; then
+            args+=("--target=$BUILD_TARGET")
+          fi
+          docker buildx build "${args[@]}" "./$BUILD_CONTEXT"
+
+      - name: Scan image for high and critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_IMAGE_SRC: docker
+        with:
+          image-ref: dios-ci:build
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+          cache: 'false'
+
+      - name: Export verified image
+        if: inputs.publish && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        run: docker image save --output "$RUNNER_TEMP/image.tar" dios-ci:build
+
+      - name: Transfer verified image to publication job
+        id: archive
+        if: inputs.publish && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: docker-${{ inputs.component }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/image.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  publish:
+    name: Publish to GHCR (${{ inputs.component }})
+    needs: verify
+    if: inputs.publish && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    # This job inherits the package permissions explicitly granted by the caller.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+      image: ${{ steps.push.outputs.image }}
+    steps:
+      - name: Require verified artifact ID
+        env:
+          ARTIFACT_ID: ${{ needs.verify.outputs.artifact-id }}
+        run: test -n "$ARTIFACT_ID"
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact-id }}
+          path: ${{ runner.temp }}/verified-image
+          merge-multiple: true
+
+      - name: Load verified image
+        run: docker image load --input "$RUNNER_TEMP/verified-image/image.tar"
+
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      - name: Publish candidate and record digest
+        id: push
+        env:
+          IMAGE_NAME: ${{ inputs.image-name }}
+        run: |
+          name=${IMAGE_NAME:-${GITHUB_REPOSITORY#*/}}
+          name=${name,,}
+          if [[ ! $name =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]]; then
+            echo 'image-name must be a single valid GHCR package name'
+            exit 1
+          fi
+
+          repository="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$name"
+          tag="candidate-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker image tag dios-ci:build "$repository:$tag"
+          docker image push "$repository:$tag" | tee "$RUNNER_TEMP/push.log"
+          digest=$(sed -nE 's/.* digest: (sha256:[0-9a-f]{64}) size: [0-9]+$/\1/p' "$RUNNER_TEMP/push.log")
+          if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo 'GHCR did not return a valid image manifest digest'
+            exit 1
+          fi
+          printf 'digest=%s\nimage=%s@%s\n' "$digest" "$repository" "$digest" >> "$GITHUB_OUTPUT"
+          printf 'Published %s@%s\n' "$repository" "$digest" >> "$GITHUB_STEP_SUMMARY"

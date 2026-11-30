@@ -1,0 +1,21 @@
+name: Docker CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docker:
+    name: Docker
+    # Replace the zero SHA with a tested dios-ci commit.
+    uses: Andr171p/dios-ci/.github/workflows/docker-ci.yml@0000000000000000000000000000000000000000
+    with:
+      component: docker
+      context: '.'
+      dockerfile: Dockerfile
