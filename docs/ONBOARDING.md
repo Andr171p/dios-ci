@@ -7,6 +7,13 @@
 
 Для будущего подключения Media Service сначала проверьте на чистом runner доступность Git-зависимости DDF и системной `libmagic`, установку Ruff и Mypy из lock-файла, цели Mypy для `src` и запуск интеграционных fixtures с Docker и Temporal. Параметры групп указывайте по фактическому `pyproject.toml` сервиса.
 
+## Подключение Python-библиотеки
+
+1. Скопируйте [шаблон библиотеки](../templates/python-library/ci.yml) в `.github/workflows/ci.yml`. Подставьте один проверенный SHA `dios-ci` в оба вызова.
+2. Укажите публичный импорт в `import-module`, например `ddf.application`. Если библиотека лежит в подкаталоге, укажите `working-directory` для обеих jobs. В `pyproject.toml` задайте `[build-system]` и описание пакета, которые нужны для сборки и `twine check --strict`.
+3. Перечислите поддерживаемые версии Python в матрице `python`. Для каждой версии выберите уникальное имя `component`, например `library-py314`. Для сборки пакета укажите `python-version` в job `package`. Шаблон запускает unit-тесты и включает оба аудита. Дополнительные наборы тестов задаются через `test-suites`.
+4. В первом PR проверьте `Library CI Gate` и наличие wheel и sdist в артефактах GitHub Actions. Публикацию релизов библиотека настраивает в отдельном workflow.
+
 ## Подключение Docker и фронтенда
 
 - Для Docker скопируйте [шаблон](../templates/docker/ci.yml) в `.github/workflows/docker.yml`, подставьте проверенный SHA и укажите `context`, `dockerfile` и при необходимости `target`. Для публикации используйте [настройку GHCR](REGISTRY.md).

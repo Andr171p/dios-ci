@@ -1,0 +1,60 @@
+name: Python Library CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: library-ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  python:
+    name: Python (${{ matrix.version }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Add one entry for each supported Python version.
+          - version: '3.14'
+            component: library-py314
+    # Replace both zero SHAs with the same tested dios-ci commit.
+    uses: Andr171p/dios-ci/.github/workflows/python-ci.yml@0000000000000000000000000000000000000000
+    with:
+      component: ${{ matrix.component }}
+      python-version: ${{ matrix.version }}
+      test-suites: '["unit"]'
+      dependency-audit: true
+      workflow-audit: true
+
+  package:
+    name: Package
+    uses: Andr171p/dios-ci/.github/workflows/python-package.yml@0000000000000000000000000000000000000000
+    with:
+      component: library
+      python-version: '3.14'
+      # Use the Python import name, which may differ from the distribution name.
+      import-module: your_package
+
+  gate:
+    name: Library CI Gate
+    needs: [python, package]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require Python checks and package validation
+        shell: bash
+        env:
+          JOB_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          if ! jq -e 'all(.[]; .result == "success")' <<< "$JOB_RESULTS" >/dev/null; then
+            jq 'map_values(.result)' <<< "$JOB_RESULTS"
+            exit 1
+          fi

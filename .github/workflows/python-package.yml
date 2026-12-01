@@ -1,0 +1,98 @@
+name: Python package
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        type: string
+        default: '.'
+      python-version:
+        type: string
+        default: '3.14'
+      import-module:
+        type: string
+        required: true
+      component:
+        type: string
+        default: library
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Python package (${{ inputs.component }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate package configuration
+        working-directory: .
+        env:
+          PROJECT_DIR: ${{ inputs.working-directory }}
+          IMPORT_MODULE: ${{ inputs.import-module }}
+          COMPONENT: ${{ inputs.component }}
+        run: |
+          if [[ $PROJECT_DIR != . ]] && { [[ ! $PROJECT_DIR =~ ^[a-zA-Z0-9_.-]+(/[a-zA-Z0-9_.-]+)*$ ]] ||
+              [[ /$PROJECT_DIR/ == */../* || /$PROJECT_DIR/ == */./* ]]; }; then
+            echo 'working-directory must be a checkout-relative path or .'
+            exit 1
+          fi
+          if [[ ! -f $PROJECT_DIR/pyproject.toml || ! -f $PROJECT_DIR/uv.lock ]]; then
+            echo 'Expected pyproject.toml and uv.lock in the project directory'
+            exit 1
+          fi
+          if [[ ! $IMPORT_MODULE =~ ^[a-zA-Z_][a-zA-Z0-9_]*(\.[a-zA-Z_][a-zA-Z0-9_]*)*$ ||
+                ! $COMPONENT =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]]; then
+            echo 'Provide a Python import path and an artifact-safe component name'
+            exit 1
+          fi
+
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: '0.11.1'
+          python-version: ${{ inputs.python-version }}
+          working-directory: ${{ inputs.working-directory }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Build source distribution and wheel
+        run: |
+          uv lock --check
+          uv build --out-dir "$RUNNER_TEMP/package-dist"
+
+      - name: Check distribution metadata and smoke-test wheel installation
+        env:
+          IMPORT_MODULE: ${{ inputs.import-module }}
+        run: |
+          shopt -s nullglob
+          wheels=("$RUNNER_TEMP/package-dist/"*.whl)
+          sources=("$RUNNER_TEMP/package-dist/"*.tar.gz)
+          if [[ ${#wheels[@]} -ne 1 || ${#sources[@]} -ne 1 ]]; then
+            echo 'Expected exactly one wheel and one source distribution'
+            exit 1
+          fi
+          uvx --from twine==6.2.0 twine check --strict "${wheels[0]}" "${sources[0]}"
+
+          uv venv --python "$UV_PYTHON" "$RUNNER_TEMP/package-smoke"
+          smoke_python="$RUNNER_TEMP/package-smoke/bin/python"
+          uv pip install --python "$smoke_python" "${wheels[0]}"
+          uv pip check --python "$smoke_python"
+          "$smoke_python" -I -c 'import importlib, sys; importlib.import_module(sys.argv[1])' "$IMPORT_MODULE"
+
+      - name: Upload checked distributions
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: python-package-${{ inputs.component }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/package-dist/*.whl
+            ${{ runner.temp }}/package-dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 14

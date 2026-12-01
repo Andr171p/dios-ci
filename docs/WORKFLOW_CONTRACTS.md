@@ -28,6 +28,19 @@ Quality, наборы тестов и включённый аудит выпол
 
 При выборе `integration/realtime` pytest собирает тесты из `tests/integration/realtime`. Родительский набор `integration` включает этот подкаталог при обычной рекурсивной сборке pytest. При раздельных профилях выбирайте непересекающиеся подкаталоги.
 
+## Python Package
+
+`.github/workflows/python-package.yml` проверяет актуальность `uv.lock` и запускает `uv build`. `uv` собирает sdist, затем строит из него wheel. Метаданные обоих файлов проверяются через `twine check --strict`. Workflow устанавливает wheel в новое окружение, проверяет зависимости и импортирует указанный модуль в изолированном режиме Python. Успешная job сохраняет оба файла на 14 дней в артефакте `python-package-<component>-attempt-<run_attempt>`.
+
+| Вход | По умолчанию | Назначение |
+| --- | --- | --- |
+| `working-directory` | `.` | Каталог проекта относительно корня checkout с `pyproject.toml` и `uv.lock`. |
+| `python-version` | `3.14` | Версия Python для сборки и установки wheel. |
+| `import-module` | обязательный | Публичный Python-модуль для smoke-проверки, например `my_library.api`. |
+| `component` | `library` | Имя проверки и артефакта. Укажите отдельное имя для каждого вызова в одном запуске. |
+
+Workflow собирает пакет на `ubuntu-24.04` с правами `contents: read`. Шаблон библиотеки отдельно проверяет исходный код на каждой версии Python из матрицы и собирает пакет один раз на версии job `package`.
+
 ## Docker CI
 
 `.github/workflows/docker-ci.yml` собирает образ для `linux/amd64` и проверяет его через Trivy. Найденные уязвимости `HIGH` или `CRITICAL` блокируют job. BuildKit добавляет OCI-метки исходного репозитория и commit SHA.
