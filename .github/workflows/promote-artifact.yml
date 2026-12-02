@@ -1,0 +1,96 @@
+name: Promote artifact
+
+on:
+  workflow_call:
+    inputs:
+      service:
+        description: Deployment identity in dios-deployments (directory name)
+        type: string
+        required: true
+      digest:
+        description: Published image digest (sha256:...)
+        type: string
+        required: true
+      source-commit:
+        description: Source commit SHA
+        type: string
+        required: true
+      ci-run-id:
+        description: Source workflow run id
+        type: string
+        required: true
+      ci-run-attempt:
+        description: Source workflow run attempt
+        type: string
+        required: true
+      version:
+        description: Optional release version
+        type: string
+        required: false
+        default: ""
+      deployments-repository:
+        description: Target dios-deployments repository
+        type: string
+        required: false
+        default: Andr171p/dios-deployments
+    secrets:
+      deployment-token:
+        description: Token that can create repository_dispatch on dios-deployments
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Validate inputs
+        env:
+          SERVICE: ${{ inputs.service }}
+          DIGEST: ${{ inputs.digest }}
+          COMMIT: ${{ inputs.source-commit }}
+        run: |
+          [[ "$SERVICE" =~ ^[a-z][a-z0-9-]{0,30}$ ]] || { echo "invalid service"; exit 1; }
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "invalid digest"; exit 1; }
+          [[ "$COMMIT" =~ ^[a-f0-9]{40}$ ]] || { echo "invalid commit"; exit 1; }
+
+      - name: Send artifact-published event
+        env:
+          GH_TOKEN: ${{ secrets.deployment-token }}
+          TARGET_REPO: ${{ inputs.deployments-repository }}
+          SERVICE: ${{ inputs.service }}
+          DIGEST: ${{ inputs.digest }}
+          COMMIT: ${{ inputs.source-commit }}
+          RUN_ID: ${{ inputs.ci-run-id }}
+          RUN_ATTEMPT: ${{ inputs.ci-run-attempt }}
+          VERSION: ${{ inputs.version }}
+          SOURCE_REPO: ${{ github.repository }}
+        run: |
+          jq -n \
+            --arg service "$SERVICE" \
+            --arg repository "$SOURCE_REPO" \
+            --arg digest "$DIGEST" \
+            --arg source_commit "$COMMIT" \
+            --arg version "$VERSION" \
+            --arg run_id "$RUN_ID" \
+            --arg run_attempt "$RUN_ATTEMPT" \
+            '{
+              event_type: "artifact-published",
+              client_payload: {
+                schema_version: 1,
+                service: $service,
+                repository: $repository,
+                digest: $digest,
+                source_commit: $source_commit,
+                ci_run_id: ($run_id | tonumber),
+                ci_run_attempt: ($run_attempt | tonumber),
+                version: $version
+              }
+            }' > "$RUNNER_TEMP/dispatch.json"
+          gh api \
+            --method POST \
+            -H "Accept: application/vnd.github+json" \
+            "/repos/${TARGET_REPO}/dispatches" \
+            --input "$RUNNER_TEMP/dispatch.json"

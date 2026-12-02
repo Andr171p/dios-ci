@@ -41,6 +41,23 @@ Quality, наборы тестов и включённый аудит выпол
 
 Workflow собирает пакет на `ubuntu-24.04` с правами `contents: read`. Шаблон библиотеки отдельно проверяет исходный код на каждой версии Python из матрицы и собирает пакет один раз на версии job `package`.
 
+## Artifact promotion
+
+`.github/workflows/promote-artifact.yml` отправляет `repository_dispatch` с типом `artifact-published` в `dios-deployments`. Вызывайте его только после успешного publish на `main`.
+
+| Вход | Назначение |
+| --- | --- |
+| `service` | Имя директории сервиса в `dios-deployments` |
+| `digest` | Digest опубликованного образа |
+| `source-commit` | SHA исходного коммита |
+| `ci-run-id` / `ci-run-attempt` | Идентификатор CI run |
+| `version` | Опциональная версия релиза |
+| `deployments-repository` | Целевой GitOps-репозиторий |
+
+Секрет `deployment-token` должен уметь создавать `repository_dispatch` в `dios-deployments`. Автоматический promotion всегда направлен только в Stage.
+
+Как и остальные workflows `dios-ci`, вызывайте `promote-artifact.yml` только с **закреплённым commit SHA**, не через `@main` / `@v1`.
+
 ## Docker CI
 
 `.github/workflows/docker-ci.yml` собирает образ для `linux/amd64` и проверяет его через Trivy. Найденные уязвимости `HIGH` или `CRITICAL` блокируют job. BuildKit добавляет OCI-метки исходного репозитория и commit SHA.
