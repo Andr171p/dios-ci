@@ -143,7 +143,15 @@ jobs:
           fi
 
           repository="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/$name"
-          tag="candidate-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          # Include Dockerfile target so parallel publishes (api vs transcription)
+          # do not overwrite the same mutable candidate tag.
+          target="${{ inputs.target }}"
+          target_suffix=""
+          if [[ -n "$target" ]]; then
+            target_suffix="-${target,,}"
+            target_suffix="${target_suffix//[^a-z0-9._-]/-}"
+          fi
+          tag="candidate-$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT${target_suffix}"
           docker image tag dios-ci:build "$repository:$tag"
           docker image push "$repository:$tag" | tee "$RUNNER_TEMP/push.log"
           digest=$(sed -nE 's/.* digest: (sha256:[0-9a-f]{64}) size: [0-9]+$/\1/p' "$RUNNER_TEMP/push.log")
